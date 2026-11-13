@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { addDays } from "@/lib/timezone";
-import { streakBrokenOn } from "./broken";
+import { milestoneMessage } from "@/lib/notifications/copy";
 import { isDailyDayComplete } from "./daily";
-import { isDailyMilestone, isWeeklyMilestone, milestoneMessage } from "./milestones";
+import { isDailyMilestone } from "./milestones";
 import { completionKey, type ScheduledHabit } from "./schedule";
 import { isCurrentWeekComplete } from "./weekly";
 
@@ -24,12 +24,8 @@ describe("milestones", () => {
     const hits = Array.from({ length: 125 }, (_, i) => i).filter(isDailyMilestone);
     expect(hits).toEqual([7, 30, 60, 90, 120]);
   });
-  it("weekly: every +4", () => {
-    expect([1, 3, 4, 5, 8, 12].filter(isWeeklyMilestone)).toEqual([4, 8, 12]);
-  });
-  it("messages", () => {
-    expect(milestoneMessage("daily", 7)).toBe("🔥 7-day UVU! Keep it going.");
-    expect(milestoneMessage("weekly", 4)).toBe("🔥 4-week UVU! Keep it going.");
+  it("message", () => {
+    expect(milestoneMessage(7)).toBe("🔥 7-day UVU! Keep it going.");
   });
 });
 
@@ -47,31 +43,5 @@ describe("completion guards used by on-completion", () => {
     expect(isCurrentWeekComplete(hs, done, "2026-11-04", 0)).toBe(false);
     done.add(completionKey("m", "2026-11-04"));
     expect(isCurrentWeekComplete(hs, done, "2026-11-04", 0)).toBe(true);
-  });
-});
-
-describe("streakBrokenOn (day that just ended = Nov 3)", () => {
-  const missedDay = "2026-11-03";
-  it("fires when a live daily streak was lost", () => {
-    const done = range("a", "2026-10-25", "2026-11-02");
-    expect(streakBrokenOn([mk("a")], done, missedDay, 0)).toBe(true);
-  });
-  it("does not fire when nothing was missed", () => {
-    const done = range("a", "2026-10-25", "2026-11-03");
-    expect(streakBrokenOn([mk("a")], done, missedDay, 0)).toBe(false);
-  });
-  it("does not fire when there was no streak to lose", () => {
-    expect(streakBrokenOn([mk("a", { firstDay: "2026-11-02" })], new Set(), missedDay, 0)).toBe(false);
-  });
-  it("fires for weekly when completed weeks were behind you, even for a specific-days miss", () => {
-    const hs = [mk("m", { frequency_type: "specific_days", active_days: [1, 2] })]; // Mon, Tue
-    const done = new Set(["2026-10-19", "2026-10-20", "2026-10-26", "2026-10-27"].map((d) => completionKey("m", d)));
-    // Mon Nov 2 done, Tue Nov 3 missed -> weekly streak (2 completed weeks) lost
-    done.add(completionKey("m", "2026-11-02"));
-    expect(streakBrokenOn(hs, done, missedDay, 0)).toBe(true);
-  });
-  it("does not fire when the user already broke the streak earlier", () => {
-    const done = range("a", "2026-10-25", "2026-10-31"); // missed Nov 1 and Nov 2 already
-    expect(streakBrokenOn([mk("a")], done, missedDay, 0)).toBe(false);
   });
 });

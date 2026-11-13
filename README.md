@@ -33,7 +33,7 @@ npx supabase functions deploy send-push on-completion
 ```
 
 Then, once, in the SQL editor: store the function URL + service-role key in Vault and schedule the
-15-minute `streak_broken` job. Both steps are in `supabase/cron/streak_broken.sql`. Until the Vault
+15-minute notification job. Both steps are in `supabase/cron/notifications.sql`. Until the Vault
 secrets exist the DB functions are no-ops, so nothing breaks.
 
 Edge Functions can't import from `lib/`, so the streak logic is copied (generated) into

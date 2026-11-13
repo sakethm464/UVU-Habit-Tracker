@@ -1,18 +1,15 @@
 // Edge Function: on-completion
 // Called by the Postgres trigger on public.completions (via pg_net) after every insert.
-// Recomputes Daily + Weekly UVU and, if a milestone was JUST reached by this completion,
-// asks send-push to deliver it (send-push dedups via notification_log).
+// Recomputes Daily UVU and, if a milestone was JUST reached by this completion,
+// asks send-push to deliver it (send-push dedups via notification_log). Weekly UVU never notifies.
 //
 //   POST { user_id }
 import { adminClient, fetchAll, isAuthorized, json, SERVICE_ROLE_KEY, SUPABASE_URL } from "../_shared/common.ts";
 import {
   completionKey,
   computeDailyStreak,
-  computeWeeklyStreak,
-  isCurrentWeekComplete,
   isDailyDayComplete,
   isDailyMilestone,
-  isWeeklyMilestone,
   localDateString,
   milestoneMessage,
   toScheduled,
@@ -27,7 +24,7 @@ Deno.serve(async (req) => {
   if (!user_id) return json({ error: "Bad request" }, 400);
 
   const supabase = adminClient();
-  const { data: profile } = await supabase.from("profiles").select("push_enabled, timezone, week_start").eq("user_id", user_id).maybeSingle();
+  const { data: profile } = await supabase.from("profiles").select("push_enabled, timezone").eq("user_id", user_id).maybeSingle();
   if (!profile?.push_enabled) return json({ sent: [], reason: "push disabled" });
 
   const [habits, completions] = await Promise.all([
@@ -47,11 +44,7 @@ Deno.serve(async (req) => {
 
   const daily = computeDailyStreak(scheduled, done, today);
   if (daily !== null && isDailyDayComplete(scheduled, done, today) && isDailyMilestone(daily)) {
-    candidates.push({ detail: `daily:${daily}`, message: milestoneMessage("daily", daily) });
-  }
-  const weekly = computeWeeklyStreak(scheduled, done, today, profile.week_start);
-  if (isCurrentWeekComplete(scheduled, done, today, profile.week_start) && isWeeklyMilestone(weekly)) {
-    candidates.push({ detail: `weekly:${weekly}`, message: milestoneMessage("weekly", weekly) });
+    candidates.push({ detail: `daily:${daily}`, message: milestoneMessage(daily) });
   }
 
   const sent: string[] = [];
@@ -63,5 +56,5 @@ Deno.serve(async (req) => {
     });
     if (res.ok) sent.push(c.detail);
   }
-  return json({ daily, weekly, candidates: candidates.map((c) => c.detail), sent });
+  return json({ daily, candidates: candidates.map((c) => c.detail), sent });
 });

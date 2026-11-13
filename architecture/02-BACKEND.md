@@ -46,7 +46,7 @@ notification_log
   id          uuid primary key default gen_random_uuid()
   user_id     uuid
   habit_id    uuid                         -- nullable
-  type        text                         -- 'streak_broken' | 'streak_milestone'
+  type        text                         -- 'evening_reminder' | 'streak_reset' | 'streak_milestone'
   sent_at     timestamptz default now()
 ```
 
@@ -132,8 +132,8 @@ Both computed on the fly from `completions` + `habits.frequency_type`. SQL windo
 ### Stack
 - **Pusher Beams** for delivery (Web Push mode).
 - **Supabase Edge Function** `send-push` calls Pusher's REST API using `BEAMS_SECRET_KEY`.
-- **`pg_cron`** schedules the "end-of-day" check across timezones.
-- **Postgres trigger** on `completions` insert fires milestone pushes.
+- **`pg_cron`** runs `run_notification_check()` every 15 minutes to find users whose local clock is in the 10 PM or 10 AM hour.
+- **Postgres trigger** on `completions` insert fires Daily UVU milestone pushes.
 - **Beams user auth:** Next.js route `/api/beams/auth` issues Beams user tokens, so devices subscribe by `user_id` (not device interests). Client calls `start()` + `setUserId()` on login.
 
 ### Public service worker
@@ -143,26 +143,46 @@ importScripts("https://js.pusher.com/beams/service-worker.js");
 ```
 Must be served at `/service-worker.js` from the site root. If `next-pwa` generates a different service worker, merge both by having the PWA worker `importScripts()` Pusher's URL.
 
-### Flow — streak_broken
-1. `pg_cron` runs every 15 min.
-2. For each user whose local time has just crossed midnight (per `profiles.timezone`), find habits that were required yesterday with no `completions` row for yesterday.
-3. Call `send-push` Edge Function with `{ user_id, type: 'streak_broken' }`.
-4. Edge Function writes a `notification_log` row (dedup check first), then calls Pusher Beams.
+### Rules
+- Notifications depend **only on Daily UVU**. Weekly UVU never triggers a push.
+- "Daily habits due" = daily-frequency, non-archived habits that are live on that user-local day. `specific_days` habits are weekly-only and never count.
+- All times are the user's own (`profiles.timezone`); the greeting uses `profiles.display_name`.
+- At most **one push of each type per user per local day**. `send-push` checks `notification_log` (keyed on the user-local day in `detail`) before sending and logs after.
+
+### Flow — evening_reminder (10:00 PM local, 2 h before midnight)
+1. `pg_cron` runs every 15 min and calls `run_notification_check()`. For each user with `push_enabled` whose **local hour is 22**, with no `evening_reminder` log row for today and at least one daily habit due today without a completion, it calls `send-push` with `{ user_id, type: 'evening_reminder' }`.
+2. `send-push` re-reads the timezone, confirms the local hour is 22, dedups, then decides:
+   - Some habit due today incomplete **and Daily UVU > 0** → "about to break your streak" copy.
+   - Some habit due today incomplete **and Daily UVU = 0** → "LOCK IN" copy.
+   - Everything due today complete → nothing is sent.
+3. It writes the `notification_log` row (`detail` = local date), then publishes via Beams. If publishing fails the row is removed so the next tick (within the same local hour) retries.
+
+### Flow — streak_reset (10:00 AM local, 10 h after midnight)
+1. Same job; for users whose **local hour is 10**, with no `streak_reset` log row for yesterday and a daily habit due yesterday that has no completion, call `send-push` with `{ user_id, type: 'streak_reset' }`.
+2. `send-push` sends only if Daily UVU was **> 0 going into yesterday** (the streak as of the end of the day before yesterday) **and** a required daily habit was missed yesterday, i.e. a live streak was just reset. A user with no Daily UVU > 0 gets nothing.
+3. Logged with `detail` = yesterday's local date.
 
 ### Flow — streak_milestone
 1. Postgres trigger on `INSERT INTO completions` fires.
 2. Trigger calls `on-completion` Edge Function via `pg_net`.
-3. Function recomputes Daily UVU + Weekly UVU.
-4. If either just crossed a milestone (**Daily:** 7, 30, then every +30 — 60, 90, 120, …; **Weekly:** every +4 — 4, 8, 12, …), dedup check, log, publish.
+3. Function recomputes **Daily UVU** only.
+4. If today completed the day and Daily UVU just reached a milestone (**7, 30, then every +30 — 60, 90, 120, …**), dedup check, log (`detail` = `daily:N`), publish.
 
-### Message copy (MVP placeholders — polish before launch)
+### Message copy
+All copy lives in one file, `lib/notifications/copy.ts` (Edge Functions use a generated copy: `npm run sync:edge`). `{Name}` is `profiles.display_name`, falling back to "Hey" when empty.
+
 | Type | Message |
 |---|---|
-| `streak_broken` | "You missed a habit today — your UVU is reset. Ready to start again tomorrow?" |
+| `evening_reminder`, Daily UVU > 0 | "{Name}, you're about to break your daily streak! Please complete your daily habits" |
+| `evening_reminder`, Daily UVU = 0 | "{Name}, LOCK IN! Please complete your daily habits." |
+| `streak_reset` | "You missed a habit today — your UVU is reset. Ready to start again tomorrow?" |
 | `streak_milestone` | "🔥 {N}-day UVU! Keep it going." |
 
+Decision logic (who gets which message, or none) is `lib/notifications/decide.ts`, covered by `lib/notifications/decide.test.ts`.
+
 ### Edge cases
-- **Timezone drift (user travels):** cron re-reads `profiles.timezone` every run.
+- **Timezone drift (user travels):** cron and `send-push` re-read `profiles.timezone` every run.
+- **DST:** the window is the user's local *hour* (22 or 10), computed by the timezone database (`now() at time zone <iana>` in SQL, `Intl` in the Edge Function), never by fixed UTC offsets. DST changes happen around 02:00, so local 10 AM / 10 PM exist exactly once every day.
 - **Permission denied:** set `profiles.push_enabled = false`; show a one-time in-app explainer, no nagging.
 - **iOS:** push only works for users who've installed the PWA to home screen (iOS 16.4+). Show an install prompt for iOS users.
-- **Dedup:** `notification_log` row keyed by `(user_id, habit_id, type, date)` prevents double-sends across overlapping cron runs.
+- **Dedup:** `notification_log` is checked on `(user_id, type, detail)` where `detail` is the user-local day, so the 15-minute ticks inside the one-hour window send at most once per type per day; the table's unique index (`user_id, habit_id, type, detail, UTC day`) backstops concurrent runs.
